@@ -107,6 +107,24 @@ test('learners under 18 need a guardian’s name, own email and agreement, which
   }finally{f.close();}
 });
 
+test('sign-up without a valid code reveals neither registered emails nor referral codes',async()=>{
+  const f=fixture();try{
+    await account(f);
+    // Same answer for a registered and an unknown email, and for an unknown referral code.
+    for(const body of [{...signupInput,...unissued},{...signupInput,email:'unknown@example.test',...unissued},{...signupInput,email:'unknown@example.test',referralCode:'TU222222',...unissued}]){
+      const result=await f.call('/auth/signup',{body});
+      assert.equal(result.response.status,401);assert.equal(result.body.error.code,'invalid_code');
+    }
+    // A wrong guess still counts against the challenge, and the right code then works once.
+    const issued=await emailCode(f,'later@example.test');
+    const wrong=issued.code==='111111'?'222222':'111111';
+    assert.equal((await f.call('/auth/signup',{body:{...signupInput,email:'later@example.test',challengeId:issued.challengeId,code:wrong}})).response.status,401);
+    assert.equal(f.sqlite.prepare('SELECT attempts FROM app_email_otp_challenges WHERE id=?').get(issued.challengeId)?.attempts,1);
+    assert.equal((await f.call('/auth/signup',{body:{...signupInput,email:'later@example.test',...issued}})).response.status,201);
+    assert.equal((await f.call('/auth/signup',{body:{...signupInput,email:'later@example.test',...issued}})).response.status,401);
+  }finally{f.close();}
+});
+
 test('code requests are limited per email',async()=>{
   const f=fixture();try{
     for(let request=0;request<3;request++)assert.equal((await f.call('/auth/otp',{body:{email:'busy@example.test',purpose:'signup'}})).response.status,202);

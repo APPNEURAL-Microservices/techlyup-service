@@ -1,7 +1,7 @@
 import type { AccountRegistration, AccountType, AgeGroup, AuthSession, ClientPlatform, OtpLoginInput, PreferredLanguage, ProfileInput, SignupInput, TeacherRole, UserProfile } from '@techlyup/contracts';
 import { ApiError, type D1Database } from '../types';
 import { DUMMY_HASH, hash, hashPassword, opaque, randomHex, validToken, verifyPassword } from './crypto';
-import { consumeCode, invalidCode } from './otp';
+import { consumeCode, invalidCode, spendCode, verifyCode } from './otp';
 import { authority } from './permissions';
 
 export const ACCESS_SECONDS = 15 * 60;
@@ -85,12 +85,14 @@ export async function signup(db: D1Database, orgId: string, input: SignupInput, 
     email_verified: 1, password_hash: password, audience_ids: '[]', goal_ids: '[]', interest_ids: interests };
   // Resolve required canonical role tables before any write, including for a new learner.
   const user = await userProfile(db,orgId,row,now);
+  // The code is checked first, so only the person who received it learns whether the email already has an account or
+  // whether a referral code exists. It is spent only after those checks, so fixing a referral does not need a new email.
+  await verifyCode(db,'signup',input.email,input.challengeId,input.code,now);
   const referrer = input.referralCode ? await db.prepare('SELECT account_id FROM app_account_registrations WHERE referral_code=?').bind(input.referralCode).first<{ account_id: string }>() : null;
   if (input.referralCode && !referrer) throw new ApiError('validation_failed', 'Check the supplied details.', 422, { referralCode: 'This referral code is not valid. Check it or leave it empty.' });
   const unavailable = () => new ApiError('account_unavailable', 'Unable to create an account with these details. Try signing in.', 409);
-  // Checked before the code is spent, so fixing a referral or signing in instead does not need a new email.
   if (await db.prepare('SELECT 1 AS found FROM learner_accounts WHERE email=?').bind(input.email).first()) throw unavailable();
-  await consumeCode(db,'signup',input.email,input.challengeId,input.code,now);
+  await spendCode(db,input.challengeId,now);
   const onboarding = [id,input.teacherRole ?? null,input.preferredLanguage,input.institution ?? null,input.ageGroup,input.guardianName ?? null,input.guardianEmail ?? null,input.ageGroup === 'minor' ? c.createdAt : null,c.createdAt,c.createdAt];
   for (let attempt = 1; ; attempt++) {
     const registration: AccountRegistration = { accountType: input.accountType, ...(input.teacherRole ? { teacherRole: input.teacherRole } : {}), phone: input.phone, city: input.city, referralCode: referralCode(),

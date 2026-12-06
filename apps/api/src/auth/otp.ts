@@ -41,12 +41,19 @@ export async function requestCode(env: Env, db: D1Database, input: OtpRequestInp
   return { challengeId: id, expiresIn: OTP_SECONDS };
 }
 
-/** Counts the attempt first, so a wrong guess is spent even if the request is retried; a correct code works exactly once. */
-export async function consumeCode(db: D1Database, purpose: OtpRequestInput['purpose'], email: string, challengeId: string, code: string, now = new Date()) {
-  const instant = now.toISOString();
+/** Counts the attempt first, so a wrong guess is spent even if the request is retried. A correct code stays usable until spendCode. */
+export async function verifyCode(db: D1Database, purpose: OtpRequestInput['purpose'], email: string, challengeId: string, code: string, now = new Date()) {
   const row = await db.prepare('UPDATE app_email_otp_challenges SET attempts=attempts+1 WHERE id=? AND purpose=? AND consumed_at IS NULL AND expires_at>? AND attempts<? RETURNING email_hash,code_hash')
-    .bind(challengeId, purpose, instant, OTP_ATTEMPTS).first<{ email_hash: string; code_hash: string | null }>();
+    .bind(challengeId, purpose, now.toISOString(), OTP_ATTEMPTS).first<{ email_hash: string; code_hash: string | null }>();
   if (!row?.code_hash || row.email_hash !== await hash(email) || row.code_hash !== await hash(`${challengeId}:${code}`)) throw invalidCode();
-  const used = await db.prepare('UPDATE app_email_otp_challenges SET consumed_at=? WHERE id=? AND consumed_at IS NULL RETURNING id').bind(instant, challengeId).first();
+}
+/** Uses up a verified code; it works exactly once. */
+export async function spendCode(db: D1Database, challengeId: string, now = new Date()) {
+  const used = await db.prepare('UPDATE app_email_otp_challenges SET consumed_at=? WHERE id=? AND consumed_at IS NULL RETURNING id').bind(now.toISOString(), challengeId).first();
   if (!used) throw invalidCode();
+}
+/** A correct code works exactly once. */
+export async function consumeCode(db: D1Database, purpose: OtpRequestInput['purpose'], email: string, challengeId: string, code: string, now = new Date()) {
+  await verifyCode(db, purpose, email, challengeId, code, now);
+  await spendCode(db, challengeId, now);
 }
